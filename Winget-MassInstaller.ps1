@@ -1,6 +1,6 @@
 ﻿# ============================================================
 #  WinGet Mass Installer Tool
-#  Run with:  irm https://your-host.com/WingetInstaller.ps1 | iex
+#  Run with:  irm https://raw.githubusercontent.com/Forsetinn/Winget-MassInstaller/refs/heads/main/Winget-MassInstaller.ps1 | iex
 #  Or just:   .\WingetInstaller.ps1
 #  Build .exe
 #  Install-Module ps2exe -Scope CurrentUse
