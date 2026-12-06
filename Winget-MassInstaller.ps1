@@ -1355,6 +1355,25 @@ function Stop-BufferingAnimation {
 }
 
 # ── Search Function ──────────────────────────────────────────
+function Join-WinGetArguments {
+    param([string[]]$Values)
+    $quoted = foreach ($value in $Values) {
+        '"' + (($value -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+    }
+    $quoted -join ' '
+}
+
+function ConvertTo-QueueEntry {
+    param($Entry)
+    if ($Entry.Name -isnot [string] -or [string]::IsNullOrWhiteSpace($Entry.Name) -or
+        $Entry.Name -match '[\x00-\x1f\x7f]' -or $Entry.Id -isnot [string] -or
+        $Entry.Id -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._+-]*\z' -or
+        $Entry.Source -isnot [string] -or $Entry.Source -notin @('winget', 'msstore')) {
+        throw 'Each entry needs a name, a valid package ID, and a winget or msstore source.'
+    }
+    $Entry
+}
+
 function Invoke-WingetSearch {
     param([string]$Query, [string]$Source)
 
@@ -1372,7 +1391,8 @@ function Invoke-WingetSearch {
     $ps = [PowerShell]::Create()
     $ps.Runspace = $rs
     [void]$ps.AddScript({
-        param([string]$Query, [string]$Source)
+        param([string]$Query, [string]$Source, [string]$joinDefinition)
+        $joinArguments = [scriptblock]::Create($joinDefinition)
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
         $sources = @()
@@ -1388,7 +1408,7 @@ function Invoke-WingetSearch {
             try {
                 $psi = New-Object System.Diagnostics.ProcessStartInfo
                 $psi.FileName = "winget"
-                $psi.Arguments = "search `"$Query`" --source $src --accept-source-agreements --disable-interactivity"
+                $psi.Arguments = & $joinArguments @("search", "--query", $Query, "--source", $src, "--accept-source-agreements", "--disable-interactivity")
                 $psi.RedirectStandardOutput = $true
                 $psi.RedirectStandardError  = $true
                 $psi.UseShellExecute = $false
@@ -1514,7 +1534,7 @@ function Invoke-WingetSearch {
         }
 
         $scored | Sort-Object -Property Score -Descending
-    }).AddParameter("Query", $Query).AddParameter("Source", $Source)
+    }).AddParameter("Query", $Query).AddParameter("Source", $Source).AddParameter("joinDefinition", ${function:Join-WinGetArguments}.ToString())
 
     $handle = $ps.BeginInvoke()
 
@@ -1670,7 +1690,8 @@ $importBtn.Add_Click({
         try {
             $imported = Get-Content -Path $dlg.FileName -Raw | ConvertFrom-Json
             $count = 0
-            foreach ($pkg in $imported) {
+            $validated = @(foreach ($entry in $imported) { ConvertTo-QueueEntry $entry })
+            foreach ($pkg in $validated) {
                 $exists = $script:installQueue | Where-Object { $_.Id -eq $pkg.Id -and $_.Source -eq $pkg.Source }
                 if (-not $exists) {
                     $script:installQueue.Add([PSCustomObject]@{
@@ -1685,7 +1706,7 @@ $importBtn.Add_Click({
             Update-QueueUI
             $statusText.Text = "Imported $count package(s) from file."
         } catch {
-            $statusText.Text = "Failed to import — invalid file format."
+            $statusText.Text = "Import failed: $($_.Exception.Message)"
         }
     }
 })
@@ -1728,7 +1749,8 @@ $installBtn.Add_Click({
     $installToggleLogBtn.Content = "Hide Log"
     Write-Log "" -Clear
 
-    foreach ($pkg in $script:installQueue) {
+    $installed = @()
+    foreach ($pkg in $script:installQueue.ToArray()) {
         $current++
         $script:updateCurrent = $current
         $progressText.Text = "Installing $current / $total : $($pkg.Name)..."
@@ -1742,7 +1764,7 @@ $installBtn.Add_Click({
         Set-ProgressBar -Percent $basePct
 
         try {
-            $installArgs = @("install", "--id", $pkg.Id,
+            $installArgs = @("install", "--exact", "--id", $pkg.Id,
                       "--accept-package-agreements", "--accept-source-agreements",
                       "--silent")
             if ($pkg.Source -ne "") {
@@ -1755,6 +1777,7 @@ $installBtn.Add_Click({
                 Write-Log "  ✗ Failed (exit code: $exitCode)"
                 $failed.Add("$($pkg.Name) ($($pkg.Id))")
             } else {
+                $installed += $pkg
                 Write-Log "  ✓ Installed successfully"
             }
         } catch {
@@ -1780,14 +1803,14 @@ $installBtn.Add_Click({
     $exportBtn.IsEnabled      = $true
     $removeQueueBtn.IsEnabled = ($queueList.SelectedItems.Count -gt 0)
 
+    foreach ($pkg in $installed) { $null = $script:installQueue.Remove($pkg) }
+    Update-QueueUI
     if ($failed.Count -eq 0) {
         $statusText.Text   = "All $total package(s) installed successfully!"
         $progressText.Text = "Done."
         Write-Log "═══════════════════════════════════════"
         Write-Log "  All $total package(s) installed successfully!"
         Write-Log "═══════════════════════════════════════"
-        $script:installQueue.Clear()
-        Update-QueueUI
     } else {
         $statusText.Text   = "Completed with $($failed.Count) failure(s): $($failed -join ', ')"
         $progressText.Text = "$($total - $failed.Count) succeeded, $($failed.Count) failed."
@@ -2072,7 +2095,7 @@ function Invoke-WingetWithLog {
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = "winget"
-    $psi.Arguments = $Arguments -join ' '
+    $psi.Arguments = Join-WinGetArguments $Arguments
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError  = $true
     $psi.UseShellExecute = $false
@@ -2277,7 +2300,7 @@ $updateSelectedBtn.Add_Click({
         Set-ProgressBar -Percent $basePct
 
         try {
-            $updateArgs = @("upgrade", "--id", $pkg.Id,
+            $updateArgs = @("upgrade", "--exact", "--id", $pkg.Id,
                       "--accept-package-agreements", "--accept-source-agreements",
                       "--silent")
             if ($pkg.Source -ne "") {
